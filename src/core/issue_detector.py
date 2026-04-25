@@ -34,6 +34,7 @@ class IssueDetector:
         self._check_structured_data_issues(result, issues)
         self._check_performance_issues(result, issues)
         self._check_indexability_issues(result, issues)
+        self._check_broken_image_issues(result, issues)
 
         # Add all detected issues
         with self.issues_lock:
@@ -130,6 +131,33 @@ class IssueDetector:
         """Check for technical SEO issues"""
         url = result.get('url', '')
         status_code = result.get('status_code', 0)
+
+        # No HTTP response at all (DNS failure, connection refused, timeout, etc.)
+        if status_code == 0:
+            error_type = result.get('error_type')
+            error_label_map = {
+                'dns_not_found': ('DNS Not Found',
+                                  'Domain does not resolve. The site may be expired or misconfigured.'),
+                'connection_refused': ('Connection Refused',
+                                       'Server actively refused the connection.'),
+                'timeout': ('Request Timeout',
+                            'Server did not respond before the request timed out.'),
+                'ssl_error': ('SSL/TLS Error',
+                              'Could not establish a secure connection (certificate or TLS issue).'),
+                'connection_error': ('Connection Error',
+                                     'Could not connect to the server.'),
+            }
+            if error_type and error_type != 'file_too_large':
+                title, default_details = error_label_map.get(
+                    error_type, ('No Response', 'No HTTP response received.')
+                )
+                issues.append({
+                    'url': url,
+                    'type': 'error',
+                    'category': 'Technical',
+                    'issue': title,
+                    'details': result.get('error') or default_details
+                })
 
         if status_code >= 400 and status_code < 500:
             issues.append({
@@ -310,6 +338,30 @@ class IssueDetector:
                 'issue': 'Nofollow Tag Present',
                 'details': 'Links on this page are NOT followed by search engines - has nofollow directive'
             })
+
+    def _check_broken_image_issues(self, result, issues):
+        """Check for broken image URLs on the page"""
+        url = result.get('url', '')
+        broken_images = result.get('broken_images', [])
+        for img in broken_images:
+            status = img.get('status', 0)
+            img_url = img.get('url', '')
+            if status == 0:
+                issues.append({
+                    'url': url,
+                    'type': 'error',
+                    'category': 'Content',
+                    'issue': 'Broken Image (No Response)',
+                    'details': f'Image does not respond: {img_url}'
+                })
+            elif status >= 400:
+                issues.append({
+                    'url': url,
+                    'type': 'error',
+                    'category': 'Content',
+                    'issue': f'Broken Image ({status})',
+                    'details': f'Image returned {status}: {img_url}'
+                })
 
     def detect_duplication_issues(self, all_results, similarity_threshold=0.85):
         """
